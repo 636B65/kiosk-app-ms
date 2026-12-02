@@ -6,7 +6,7 @@
 # security releases. nginx 1.31.10 (mainline) includes the 1.31.9 fixes for
 # CVE-2026-123007/-123633/-121810 (HTTP/2, HTTP/3), CVE-2026-125283 (try_files +
 # alias) and 1.31.10's CVE-2026-132779 (ssl_early_data).
-FROM nginx:alpine@sha256:b50897d5c7b1aa08067c3d90c5e8b3e47ec4e3c91c91446f67820228f7b41e34
+FROM nginx:alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
 
 # Alpine security fixes released after the base image was built, then run
 # without root: no "user" directive, pid and temp files in /tmp, and the
