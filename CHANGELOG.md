@@ -4,6 +4,14 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/); the newest `## [x.y.z]` heading is
 what `release.yml` tags and publishes.
 
+## [1.1.1] - 2026-12-03
+
+### Security
+- Rebuilt on the current base images: `python:3.12-slim` for every service, `nginx:alpine` for
+  the frontend/gateway, and the ClusterFuzzLite base image.
+- Python dependencies: **uvicorn 0.54.0 -> 0.55.0**, **httpx 0.28.1 -> 0.29.0** (runtime and dev
+  lock files); `pip-audit` reports no known vulnerabilities.
+
 ## [1.1.0] - 2026-11-25
 
 ### Added
