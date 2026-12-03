@@ -2,12 +2,12 @@
 # the hash-locked requirements.txt (see README > Development):
 #   pip-compile --generate-hashes --allow-unsafe requirements.in
 fastapi==0.165.0
-uvicorn[standard]==0.54.0
+uvicorn[standard]==0.55.0
 sqlalchemy==2.1.9
 pydantic==2.14.4
 pydantic-settings==2.16.3
 psycopg[binary]==3.3.9
-httpx==0.28.1
+httpx==0.29.0
 pyjwt==2.15.1
 bcrypt==5.0.0
 argon2-cffi==25.1.0
