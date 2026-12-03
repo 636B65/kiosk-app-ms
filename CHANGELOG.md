@@ -7,7 +7,10 @@ what `release.yml` tags and publishes.
 ## [1.1.2] - 2026-12-03
 
 ### Changed
-- Ported from kiosk-app v1.6.1 ([release notes](https://github.com/636B65/kiosk-app/releases/tag/v1.6.1)), a patch release: frontend synced; backend: see upstream/changes/v1.6.1.md.
+- Ported from kiosk-app v1.6.1 ([release notes](https://github.com/636B65/kiosk-app/releases/tag/v1.6.1)),
+  a patch release with dependency updates only; the frontend is synced (unchanged). Nothing to
+  port in the backend: kiosk-app-ms already ships uvicorn 0.55.0 (since 1.1.1) and uses httpx
+  0.29.0 rather than kiosk-app's httpx2 test client.
 
 ## [1.1.1] - 2026-12-03
 
