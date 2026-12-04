@@ -7,7 +7,10 @@ what `release.yml` tags and publishes.
 ## [1.1.3] - 2026-12-04
 
 ### Changed
-- Ported from kiosk-app v1.6.2 ([release notes](https://github.com/636B65/kiosk-app/releases/tag/v1.6.2)), a patch release: frontend synced; backend: see upstream/changes/v1.6.2.md.
+- Ported from kiosk-app v1.6.2 ([release notes](https://github.com/636B65/kiosk-app/releases/tag/v1.6.2)),
+  a patch release that rebuilds on the current `python:3.12-slim` and `nginx:alpine` base images;
+  the frontend is synced (unchanged). Nothing to port: kiosk-app-ms has used the same base image
+  digests since 1.1.1.
 
 ## [1.1.2] - 2026-12-03
 
