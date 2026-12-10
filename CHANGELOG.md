@@ -4,6 +4,17 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/); the newest `## [x.y.z]` heading is
 what `release.yml` tags and publishes.
 
+## [1.1.4] - 2026-12-10
+
+### Security
+- Python dependencies: **fastapi 0.165.0 -> 0.165.2**, **sqlalchemy 2.1.9 -> 2.1.10**,
+  **pydantic-settings 2.16.3 -> 2.16.4**, **bcrypt 5.0.0 -> 5.1.0** (runtime and dev lock files;
+  the fuzz requirements get the same fastapi). `pip-audit` reports no known vulnerabilities.
+- Current ClusterFuzzLite base image; CI: actions/setup-node 7.2.0.
+
+### Tests
+- 63 tests (unchanged).
+
 ## [1.1.3] - 2026-12-04
 
 ### Changed
