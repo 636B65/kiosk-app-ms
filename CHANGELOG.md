@@ -4,6 +4,14 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/); the newest `## [x.y.z]` heading is
 what `release.yml` tags and publishes.
 
+## [1.1.5] - 2026-12-15
+
+### Fixed
+
+- Save stock restoration requests with order cancellations and queue them
+  after failed order writes. The catalog now recognizes retries by operation
+  ID so the same request cannot restore stock twice.
+
 ## [1.1.4] - 2026-12-10
 
 ### Security
