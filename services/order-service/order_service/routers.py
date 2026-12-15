@@ -1,5 +1,5 @@
-import logging
 from typing import List, Optional
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session, joinedload
@@ -30,14 +30,11 @@ from order_service.schemas import (
 )
 from order_service.stats import favorite_candidates, stats_for, stats_from_orders, totals_for
 
-logger = logging.getLogger(__name__)
-
 router = APIRouter(prefix="/api/orders", tags=["orders"])
 internal = APIRouter(prefix="/internal/orders", tags=["internal"], dependencies=[Depends(require_internal)])
 
 VALID_STATUSES = ("pending", "paid", "cancelled")
-# A cancelled order has already given its stock back, so it can never become
-# pending or paid again (that would count its items as sold and in stock at once).
+# A cancelled order is final: any queued stock return must not race a reopen.
 ALLOWED_TRANSITIONS = {
     "pending": {"paid", "cancelled"},
     "paid": {"pending", "cancelled"},
@@ -60,14 +57,11 @@ def _due_date(request: Request):
     return due_time_from_settings(settings)
 
 
-def _release_stock(request: Request, db: Session, items: list[dict], reason: str) -> None:
-    """Give reserved stock back; if the catalog is down, retry via the outbox."""
-    try:
-        _clients(request)["catalog"].post("/internal/stock/release", json={"items": items})
-    except UpstreamError as exc:
-        logger.warning("stock release (%s) deferred to the outbox: %s", reason, exc)
-        publish(db, Outbox, STOCK_RELEASE_TOPIC, {"items": items, "reason": reason})
-        db.commit()
+def _queue_stock_release(db: Session, items: list[dict], reason: str) -> None:
+    """Persist the release command with a key that stays the same on every retry."""
+    publish(db, Outbox, STOCK_RELEASE_TOPIC, {
+        "items": items, "reason": reason, "operation_id": str(uuid4()),
+    })
 
 
 # ---- admin API --------------------------------------------------------------
@@ -154,11 +148,12 @@ def create_order(data: OrderCreate, request: Request, db: Session = Depends(get_
         db.commit()
     except Exception:
         db.rollback()
-        _release_stock(
-            request, db,
+        _queue_stock_release(
+            db,
             [{"product_id": line["product_id"], "quantity": line["quantity"]} for line in lines],
             "order write failed",
         )
+        db.commit()
         raise
     db.refresh(order)
     return order
@@ -168,7 +163,6 @@ def create_order(data: OrderCreate, request: Request, db: Session = Depends(get_
 def update_order_status(
     order_id: int,
     new_status: str,
-    request: Request,
     expected_status: Optional[str] = None,
     db: Session = Depends(get_db),
     user: Principal = Depends(get_current_user),
@@ -206,17 +200,16 @@ def update_order_status(
             status_code=409,
             detail="The order was changed at the same time by someone else. Reload and try again.",
         )
-    restored = ""
+    stock_note = ""
     items = [{"product_id": i.product_id, "quantity": i.quantity} for i in order.items if i.product_id]
-    if previous == "pending" and new_status == "cancelled":
-        restored = " (stock restored)"
+    if previous == "pending" and new_status == "cancelled" and items:
+        _queue_stock_release(db, items, f"order #{order.id} cancelled")
+        stock_note = " (stock restoration queued)"
     audit.record(
         db, Outbox, user.username, f"order.{new_status}", "order", order.id,
-        f"{order.customer_username or '-'}: {previous} -> {new_status}, total {order.total}{restored}",
+        f"{order.customer_username or '-'}: {previous} -> {new_status}, total {order.total}{stock_note}",
     )
     db.commit()
-    if restored and items:
-        _release_stock(request, db, items, f"order #{order.id} cancelled")
     db.refresh(order)
     return order
 

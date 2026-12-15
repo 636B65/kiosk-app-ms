@@ -17,7 +17,10 @@ from order_service.routers import STOCK_RELEASE_TOPIC, internal, router
 def stock_release_sink(catalog: ServiceClient):
     def send(events: list[dict]) -> None:
         for event in events:
-            catalog.post("/internal/stock/release", json={"items": event["items"]})
+            payload = {"items": event["items"]}
+            if "operation_id" in event:
+                payload["operation_id"] = event["operation_id"]
+            catalog.post("/internal/stock/release", json=payload)
 
     return send
 

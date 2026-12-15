@@ -5,6 +5,7 @@ like the monolith's API suite did.
 """
 
 import io
+import json
 import tarfile
 import threading
 from datetime import date, timedelta
@@ -12,6 +13,9 @@ from datetime import date, timedelta
 import jwt
 import pytest
 
+from order_service.main import stock_release_sink
+from order_service.models import Outbox
+from order_service.routers import STOCK_RELEASE_TOPIC
 from tests.integration.conftest import ADMIN_PASSWORD, SECRET_KEY
 
 OVERDUE_DETAIL = (
@@ -145,6 +149,18 @@ def test_cancelling_a_pending_order_restores_stock_and_is_final(client, admin_he
     )
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "cancelled"
+    # The gateway returns a durable cancellation before any catalog call.
+    assert product_by_name(client, "Bottled Water")["stock"] == water_before
+    order_app = stack.apps["orders"]
+    with order_app.state.database.session() as db:
+        event = db.query(Outbox).filter_by(topic=STOCK_RELEASE_TOPIC, sent_at=None).one()
+        payload = json.loads(event.payload)
+    assert payload["operation_id"]
+    stack.flush_outboxes()
+    assert product_by_name(client, "Bottled Water")["stock"] == water_before + 1
+
+    # Re-delivery of the same command is acknowledged without returning stock twice.
+    stock_release_sink(order_app.state.clients["catalog"])([payload])
     assert product_by_name(client, "Bottled Water")["stock"] == water_before + 1
     # cancelled is final
     response = client.patch(f"/api/orders/{water_order['id']}/status?new_status=paid", headers=admin_headers)
@@ -152,7 +168,7 @@ def test_cancelling_a_pending_order_restores_stock_and_is_final(client, admin_he
     # the audit entry reached the audit service through the outbox
     stack.flush_outboxes()
     audit = client.get("/api/audit?action=order.cancelled", headers=admin_headers).json()
-    assert audit and "(stock restored)" in audit[0]["details"]
+    assert audit and "(stock restoration queued)" in audit[0]["details"]
     assert audit[0]["actor"] == "admin"
 
 

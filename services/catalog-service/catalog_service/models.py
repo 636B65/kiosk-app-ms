@@ -9,6 +9,12 @@ from kiosk_common.timeutil import utcnow
 Base = declarative_base()
 
 
+class StockRelease(Base):
+    __tablename__ = "stock_releases"
+
+    operation_id = Column(String(36), primary_key=True)
+
+
 class Category(Base):
     __tablename__ = "categories"
 

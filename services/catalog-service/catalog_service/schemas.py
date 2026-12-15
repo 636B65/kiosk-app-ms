@@ -212,6 +212,11 @@ class StockRequest(BaseModel):
     items: List[StockLineIn] = Field(min_length=1, max_length=MAX_ORDER_ITEMS)
 
 
+class StockReleaseRequest(StockRequest):
+    # Optional for compatibility with order-service replicas from the prior release.
+    operation_id: Optional[str] = Field(default=None, min_length=1, max_length=36)
+
+
 class ReservedLine(BaseModel):
     product_id: int
     product_name: str

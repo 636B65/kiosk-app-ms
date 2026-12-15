@@ -7,7 +7,13 @@ from sqlalchemy import func, text
 from sqlalchemy.orm import Session, joinedload
 
 from catalog_service.models import Product, StockAdjustment
-from catalog_service.schemas import ProductInternalOut, ReserveResult, StockAdjustmentOut, StockRequest
+from catalog_service.schemas import (
+    ProductInternalOut,
+    ReserveResult,
+    StockAdjustmentOut,
+    StockReleaseRequest,
+    StockRequest,
+)
 from kiosk_common.db import get_db
 from kiosk_common.internal import require_internal
 from kiosk_common.timeutil import parse_dt
@@ -60,9 +66,20 @@ def reserve_stock(data: StockRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/stock/release")
-def release_stock(data: StockRequest, db: Session = Depends(get_db)):
+def release_stock(data: StockReleaseRequest, db: Session = Depends(get_db)):
     """Give stock back (a cancelled order, or an order that failed after reserving)."""
     with db.begin():
+        if data.operation_id is not None:
+            # SQLite and PostgreSQL both arbitrate duplicate requests on the unique key.
+            marked = db.execute(
+                text(
+                    "INSERT INTO stock_releases (operation_id) VALUES (:operation_id) "
+                    "ON CONFLICT (operation_id) DO NOTHING"
+                ),
+                {"operation_id": data.operation_id},
+            )
+            if marked.rowcount == 0:
+                return {"released": len(data.items)}
         for item in data.items:
             db.execute(
                 text("UPDATE products SET stock = stock + :quantity WHERE id = :product_id"),
