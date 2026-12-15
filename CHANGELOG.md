@@ -4,6 +4,13 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/); the newest `## [x.y.z]` heading is
 what `release.yml` tags and publishes.
 
+## [1.1.6] - 2026-12-15
+
+### Fixed
+
+- Use the same UTC payment deadline as checkout for overdue warnings
+  and demo purchases, even when the browser uses another time zone.
+
 ## [1.1.5] - 2026-12-15
 
 ### Fixed
