@@ -32,8 +32,8 @@ kiosk ─► order-service
                per line; any shortfall rolls back every line (400 with the
                product name and what is left) and returns the price snapshot
           4. order row + lines (unit_price, unit_cost snapshot) committed here
-             - if the write fails the stock is released again (directly, or via
-               the outbox when the catalog is unreachable)
+             - if the write fails, queue a durable stock release after rolling back
+               the failed transaction
 ```
 
 Stock therefore never goes negative and simultaneous checkouts never oversell
@@ -46,9 +46,13 @@ is harmless and the same username is reused next time.
 `PATCH /api/orders/{id}/status` keeps the monolith's rules: pending -> paid /
 cancelled, paid -> pending / cancelled, cancelled is final (409), compare-and-set
 on the previous status, optional `expected_status` from the admin buttons. A
-pending -> cancelled transition commits first and then asks the catalog to
-release the stock; if the catalog is down, a `stock.release` outbox event retries
-until it succeeds, so cancelled stock is always returned.
+pending -> cancelled transition commits the status change and a `stock.release`
+outbox event together. The catalog eventually restores the stock. Each new
+release command has a stable operation ID; the catalog records it and updates
+stock in the same transaction, so retrying the command cannot add stock twice.
+Deploy the updated catalog before the updated order service during a rolling
+upgrade; older catalogs do not deduplicate operation IDs. Legacy release events
+without an ID remain accepted but cannot be deduplicated.
 
 Reset payment (`POST /api/customers/{u}/reset-payment`) and self-mark-paid live in
 the customer service, which delegates the settlement to
