@@ -4,6 +4,11 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/); the newest `## [x.y.z]` heading is
 what `release.yml` tags and publishes.
 
+## [1.1.6] - 2026-12-16
+
+### Changed
+- Ported from kiosk-app v1.6.3 ([release notes](https://github.com/636B65/kiosk-app/releases/tag/v1.6.3)), a patch release: frontend synced; backend: see upstream/changes/v1.6.3.md.
+
 ## [1.1.5] - 2026-12-15
 
 ### Fixed
