@@ -100,7 +100,7 @@ jobs:
             /^## \[/ && !done { print head; print ""; print "### Changed"; print line; print ""; done = 1 }
             { print }
           ' CHANGELOG.md > CHANGELOG.tmp && mv CHANGELOG.tmp CHANGELOG.md
-          sed -i "s/^\(    newTag: \)$OURS\$/\1$NEXT/" deploy/overlays/prod/kustomization.yaml
+          bash scripts/pin-images.sh "$NEXT"
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

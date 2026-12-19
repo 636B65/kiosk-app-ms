@@ -4,10 +4,18 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/); the newest `## [x.y.z]` heading is
 what `release.yml` tags and publishes.
 
-## [1.1.7] - 2026-12-16
+## [1.1.7] - 2026-12-19
+
+### Fixed
+
+- Update all nine kiosk image tags when tracking a release, even if the
+  production overlay skipped an earlier version. Production sync stays manual.
 
 ### Changed
-- Ported from kiosk-app v1.6.4 ([release notes](https://github.com/636B65/kiosk-app/releases/tag/v1.6.4)), a patch release: frontend synced; backend: see upstream/changes/v1.6.4.md.
+
+- Sync through [kiosk-app v1.6.5](https://github.com/636B65/kiosk-app/releases/tag/v1.6.5).
+  Update FastAPI to 0.168.1, Uvicorn to 0.57.0 and nginx to 1.31.11.
+  Refresh the fuzzing base image.
 
 ## [1.1.6] - 2026-12-15
 
