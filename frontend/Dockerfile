@@ -3,10 +3,10 @@
 #
 # Built on the official nginx image and made unprivileged here (the same changes
 # nginxinc/nginx-unprivileged applies), because that image lagged behind nginx
-# security releases. nginx 1.31.10 (mainline) includes the 1.31.9 fixes for
+# security releases. nginx 1.31.11 (mainline) includes the 1.31.9 fixes for
 # CVE-2026-123007/-123633/-121810 (HTTP/2, HTTP/3), CVE-2026-125283 (try_files +
 # alias) and 1.31.10's CVE-2026-132779 (ssl_early_data).
-FROM nginx:alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+FROM nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
 
 # Alpine security fixes released after the base image was built, then run
 # without root: no "user" directive, pid and temp files in /tmp, and the

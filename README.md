@@ -149,7 +149,7 @@ Releasing to prod = bump the image tags in `deploy/overlays/prod/kustomization.y
 python3.12 -m venv .venv && . .venv/bin/activate
 pip install --require-hashes -r requirements-dev.txt   # kiosk_common is on pytest's pythonpath
 ruff check .                     # lint
-pytest -v                        # 63 tests: 50 cross-service integration tests (all services in one process, SQLite) + unit tests
+pytest -v                        # 65 tests, including integration, unit and release checks
 node --check frontend/js/*.js    # frontend syntax (no build step)
 kubectl kustomize deploy/overlays/dev | kubeconform -strict -ignore-missing-schemas
 
@@ -194,10 +194,9 @@ attestation (`gh attestation verify oci://ghcr.io/636b65/kiosk-app-ms/<service>:
 ## Following kiosk-app
 
 The [Track kiosk-app](.github/workflows/track-kiosk-app.yml) workflow checks
-daily for a kiosk-app release newer than `upstream/kiosk-app.version` (now
-v1.5.0), the same way terraform-kubernetes tracks ansible-role-kubernetes: no
-secrets needed. It opens a PR `Track kiosk-app vX.Y.Z` with the frontend synced
-and the backend diff to port; see [upstream/README.md](upstream/README.md).
+daily for a kiosk-app release newer than `upstream/kiosk-app.version`.
+It opens a PR `Track kiosk-app vX.Y.Z` with the frontend synced and the backend
+diff to port. See [upstream/README.md](upstream/README.md).
 Enable Settings > Actions > General > "Allow GitHub Actions to create and
 approve pull requests" (otherwise it opens an issue instead).
 
@@ -208,8 +207,9 @@ MINOR for backwards-compatible features, MAJOR for breaking API, data or
 deployment changes. Releases that follow kiosk-app use the same level as the
 kiosk-app release (the tracking PR sets it). Add a `## [x.y.z] - date` section to `CHANGELOG.md` and merge to main. When CI
 is green, `release.yml` tags the commit and `publish-images.yml` pushes the nine
-images as `x.y.z` and `latest` and creates the GitHub Release. Then bump the
-tags in `deploy/overlays/prod/kustomization.yaml` and let Argo CD sync.
+images as `x.y.z` and `latest` and creates the GitHub Release. For a manual release, run
+`bash scripts/pin-images.sh X.Y.Z` to update the production overlay. After all
+nine images are published, sync the production application manually in Argo CD.
 
 ## License
 
