@@ -1,0 +1,476 @@
+diff --git a/backend/routers/auth.py b/backend/routers/auth.py
+index af7dea6..16a0d23 100644
+--- a/backend/routers/auth.py
++++ b/backend/routers/auth.py
+@@ -63,7 +63,7 @@ def _record_failure(request: Request) -> None:
+     now = time.time()
+     _failed_attempts.setdefault(ip, []).append(now)
+     if len(_failed_attempts) > _MAX_TRACKED_IPS:
+-        for key in [k for k, v in _failed_attempts.items() if now - v[-1] >= _WINDOW]:
++        for key in [k for k, v in _failed_attempts.items() if not v or now - v[-1] >= _WINDOW]:
+             del _failed_attempts[key]
+ 
+ 
+diff --git a/backend/routers/categories.py b/backend/routers/categories.py
+index eb803cf..f9cd135 100644
+--- a/backend/routers/categories.py
++++ b/backend/routers/categories.py
+@@ -41,7 +41,12 @@ def update_category(
+     category = db.get(Category, category_id)
+     if not category:
+         raise HTTPException(status_code=404, detail="Category not found")
+-    for field, value in data.model_dump(exclude_unset=True).items():
++    values = data.model_dump(exclude_unset=True)
++    if "name" in values and (
++        db.query(Category).filter(Category.name == values["name"], Category.id != category_id).first()
++    ):
++        raise HTTPException(status_code=400, detail="Category name already exists")
++    for field, value in values.items():
+         setattr(category, field, value)
+     db.commit()
+     db.refresh(category)
+diff --git a/backend/routers/customers.py b/backend/routers/customers.py
+index 209116f..24e5e39 100644
+--- a/backend/routers/customers.py
++++ b/backend/routers/customers.py
+@@ -4,7 +4,7 @@ from datetime import timedelta
+ from typing import List, Optional
+ 
+ from fastapi import APIRouter, Body, Depends, Header, HTTPException
+-from sqlalchemy import func
++from sqlalchemy import case, func, or_
+ from sqlalchemy.orm import Session, joinedload
+ 
+ import audit
+@@ -89,21 +89,46 @@ def check_customer_pin(db: Session, customer: Customer, pin: Optional[str]) -> N
+         )
+     if not pin:
+         raise HTTPException(status_code=428, detail="PIN required")
++    # Count the attempt in SQL *before* verifying it, so parallel guesses cannot
++    # share one attempt; the fifth one locks the account while it is being checked.
++    attempts = func.coalesce(Customer.pin_failed_attempts, 0) + 1
++    is_last = attempts >= pins.MAX_FAILED_ATTEMPTS
++    lock_until = now + timedelta(minutes=pins.LOCK_MINUTES)
++    claimed = (
++        db.query(Customer)
++        .filter(
++            Customer.id == customer.id,
++            or_(Customer.pin_locked_until.is_(None), Customer.pin_locked_until <= now),
++        )
++        .update(
++            {
++                "pin_failed_attempts": case((is_last, 0), else_=attempts),
++                "pin_locked_until": case((is_last, lock_until), else_=None),
++            },
++            synchronize_session=False,
++        )
++    )
++    db.refresh(customer)
++    locked_by_this = claimed == 1 and customer.pin_locked_until is not None
++    db.commit()
++    if claimed != 1:
++        raise HTTPException(
++            status_code=429,
++            detail=f"Too many wrong PINs. Try again in {pins.LOCK_MINUTES} minute(s).",
++        )
+     if not pins.verify_pin(customer.pin_hash, pin):
+-        customer.pin_failed_attempts = (customer.pin_failed_attempts or 0) + 1
+-        if customer.pin_failed_attempts >= pins.MAX_FAILED_ATTEMPTS:
+-            customer.pin_failed_attempts = 0
+-            customer.pin_locked_until = now + timedelta(minutes=pins.LOCK_MINUTES)
++        if locked_by_this:
+             audit.record(
+                 db, audit.KIOSK_ACTOR, "customer.pin_locked", "customer", customer.username,
+                 f"{pins.MAX_FAILED_ATTEMPTS} wrong PINs; locked for {pins.LOCK_MINUTES} min",
+             )
+-        db.commit()
++            db.commit()
+         raise HTTPException(status_code=403, detail="Wrong PIN")
+-    if customer.pin_failed_attempts or customer.pin_locked_until:
+-        customer.pin_failed_attempts = 0
+-        customer.pin_locked_until = None
+-        db.commit()
++    # In SQL: a parallel request may have changed the counters since they were read.
++    db.query(Customer).filter(Customer.id == customer.id).update(
++        {"pin_failed_attempts": 0, "pin_locked_until": None}, synchronize_session=False
++    )
++    db.commit()
+ 
+ 
+ def totals_for(db: Session, customer_id: int, status: str) -> float:
+@@ -124,14 +149,16 @@ def stats_for(db: Session, customer_id: int) -> CustomerStats:
+     )
+     paid = sum(o.total for o in orders if o.status == "paid")
+     pending = sum(o.total for o in orders if o.status == "pending")
+-    total = sum(o.total for o in orders)
++    # A cancelled order was never bought: it is listed, but counts in no statistic.
++    bought = [o for o in orders if o.status != "cancelled"]
++    total = sum(o.total for o in bought)
+     paid_orders = [o for o in orders if o.status == "paid"]
+     count = len(orders)
+ 
+     items_qty = (
+         db.query(func.coalesce(func.sum(OrderItem.quantity), 0))
+         .join(Order, Order.id == OrderItem.order_id)
+-        .filter(Order.customer_id == customer_id)
++        .filter(Order.customer_id == customer_id, Order.status != "cancelled")
+         .scalar()
+     )
+ 
+@@ -141,7 +168,7 @@ def stats_for(db: Session, customer_id: int) -> CustomerStats:
+             func.sum(OrderItem.quantity).label("qty"),
+         )
+         .join(Order, Order.id == OrderItem.order_id)
+-        .filter(Order.customer_id == customer_id)
++        .filter(Order.customer_id == customer_id, Order.status != "cancelled")
+         .group_by(OrderItem.product_name)
+         .order_by(func.sum(OrderItem.quantity).desc())
+         .first()
+@@ -151,7 +178,7 @@ def stats_for(db: Session, customer_id: int) -> CustomerStats:
+     month_spent = defaultdict(float)
+     per_weekday = defaultdict(int)
+     weekday_spent = defaultdict(float)
+-    for o in orders:
++    for o in bought:
+         per_month[o.created_at.strftime("%Y-%m")] += 1
+         month_spent[o.created_at.strftime("%Y-%m")] += o.total
+         per_weekday[o.created_at.weekday()] += 1
+@@ -168,7 +195,7 @@ def stats_for(db: Session, customer_id: int) -> CustomerStats:
+         total_spent=round(total, 2),
+         total_paid=round(paid, 2),
+         balance=round(pending, 2),
+-        avg_order=round(total / count, 2) if count else 0.0,
++        avg_order=round(total / len(bought), 2) if bought else 0.0,
+         items_bought=int(items_qty or 0),
+         first_order_at=orders[0].created_at if orders else None,
+         last_order_at=orders[-1].created_at if orders else None,
+@@ -185,7 +212,7 @@ def stats_for(db: Session, customer_id: int) -> CustomerStats:
+         ),
+         top_item=top[0] if top else None,
+         top_item_qty=int(top[1]) if top else 0,
+-        avg_orders_per_month=round(count / month_count, 2),
++        avg_orders_per_month=round(len(bought) / month_count, 2),
+         busiest_day=WEEKDAY_NAMES[busiest] if busiest is not None else None,
+         orders_per_month=[
+             MonthAgg(month=k, orders=v, spent=round(month_spent[k], 2))
+diff --git a/backend/routers/products.py b/backend/routers/products.py
+index 49ecb12..fe4432e 100644
+--- a/backend/routers/products.py
++++ b/backend/routers/products.py
+@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, joinedload
+ import audit
+ from config import settings
+ from database import get_db
+-from models import Product, ProductBarcode, Restock, User
++from models import Product, ProductBarcode, Restock, StockAdjustment, User
+ from schemas import (
+     ProductCreate,
+     ProductOut,
+@@ -274,6 +274,12 @@ def delete_product(
+         db, user.username, "product.delete", "product", product.id,
+         f"{product.name}; stock {product.stock}",
+     )
++    # The history keeps the name. Clear the id: SQLite may give it to the next new
++    # product, which would then show this one's deliveries and counts as its own.
++    for history in (Restock, StockAdjustment):
++        db.query(history).filter(history.product_id == product_id).update(
++            {"product_id": None}, synchronize_session=False
++        )
+     db.delete(product)
+     db.commit()
+ 
+diff --git a/backend/routers/reports.py b/backend/routers/reports.py
+index 9f0cd1b..9625204 100644
+--- a/backend/routers/reports.py
++++ b/backend/routers/reports.py
+@@ -432,7 +432,7 @@ def margins(
+ 
+ @router.get("/top-products")
+ def top_products(
+-    limit: int = 10,
++    limit: int = Query(default=10, ge=1, le=1000),
+     basis: Basis = "sales",
+     _: dict = Depends(get_current_user),
+     db: Session = Depends(get_db),
+@@ -463,7 +463,7 @@ def top_products(
+ 
+ @router.get("/sales-by-day")
+ def sales_by_day(
+-    days: int = 14,
++    days: int = Query(default=14, ge=1, le=3660),
+     basis: Basis = "sales",
+     _: dict = Depends(get_current_user),
+     db: Session = Depends(get_db),
+diff --git a/backend/routers/users.py b/backend/routers/users.py
+index 0a04399..e3e0a1f 100644
+--- a/backend/routers/users.py
++++ b/backend/routers/users.py
+@@ -50,6 +50,8 @@ def update_user(
+     user = db.get(User, user_id)
+     if not user:
+         raise HTTPException(status_code=404, detail="User not found")
++    if data.is_active is False and user_id == current_user.id:
++        raise HTTPException(status_code=400, detail="Cannot deactivate yourself")
+     changed = [
+         field
+         for field, value in (
+diff --git a/backend/schemas.py b/backend/schemas.py
+index f2570f8..7ade215 100644
+--- a/backend/schemas.py
++++ b/backend/schemas.py
+@@ -42,11 +42,20 @@ class CategoryCreate(CategoryBase):
+     pass
+ 
+ 
++def _reject_null(value):
++    """Partial updates may leave a field out, but not clear one that needs a value."""
++    if value is None:
++        raise ValueError("must not be null")
++    return value
++
++
+ class CategoryUpdate(BaseModel):
+     name: Optional[str] = None
+     description: Optional[str] = None
+     sort_order: Optional[int] = None
+ 
++    _required = field_validator("name", "description", "sort_order")(_reject_null)
++
+ 
+ class CategoryOut(CategoryBase):
+     id: int
+@@ -108,6 +117,10 @@ class ProductUpdate(BaseModel):
+     category_id: Optional[int] = None
+     barcodes: Optional[List[str]] = None
+ 
++    _required = field_validator(
++        "name", "description", "price", "is_weekly_special", "low_stock_threshold", "is_active"
++    )(_reject_null)
++
+     @field_validator("barcodes", mode="before")
+     @classmethod
+     def _normalize_barcodes(cls, values):
+diff --git a/backend/tests/test_api.py b/backend/tests/test_api.py
+index 15af89c..eb7c5b5 100644
+--- a/backend/tests/test_api.py
++++ b/backend/tests/test_api.py
+@@ -2443,3 +2443,97 @@ def test_payment_qr_upload_is_served_and_cleaned_up(client, admin_headers):
+     too_big = png + b"\0" * (5 * 1024 * 1024)
+     assert client.post("/api/settings/payment-qr", files={"file": ("big.png", too_big, "image/png")}, headers=admin_headers).status_code == 413
+     assert client.post("/api/settings/payment-qr", files={"file": ("qr.png", png, "image/png")}).status_code == 401
++
++
++# --------------------------------------------------------------------------- #
++# Regressions
++# --------------------------------------------------------------------------- #
++def test_parallel_wrong_pins_are_all_counted(client, products):
++    """Guesses sent at the same time must not share one attempt."""
++    from concurrent.futures import ThreadPoolExecutor
++
++    _pin_customer(client, products, "pin_racer")
++    client.post("/api/customers/pin_racer/pin", json={"pin": "2468"})
++
++    def guess(n):
++        return client.get(
++            "/api/customers/pin_racer", headers={"X-Customer-PIN": f"{n:04d}"}
++        ).status_code
++
++    with ThreadPoolExecutor(12) as pool:
++        codes = list(pool.map(guess, range(12)))
++    assert codes.count(403) == 5 and codes.count(429) == 7
++
++
++def test_cancelled_orders_do_not_count_as_spending(client, products, admin_headers):
++    def buy(product, quantity):
++        r = client.post(
++            "/api/orders",
++            json={"customer_username": "canceller", "items": [{"product_id": product["id"], "quantity": quantity}]},
++        )
++        assert r.status_code == 201
++        return r.json()
++
++    kept = buy(products[7], 1)
++    dropped = buy(products[6], 3)
++    r = client.patch(f"/api/orders/{dropped['id']}/status?new_status=cancelled", headers=admin_headers)
++    assert r.status_code == 200
++    stats = client.get("/api/customers/canceller").json()["stats"]
++    assert (stats["orders"], stats["pending_orders"], stats["cancelled_orders"]) == (2, 1, 1)
++    assert stats["total_spent"] == stats["avg_order"] == pytest.approx(kept["total"])
++    assert stats["items_bought"] == 1
++    assert stats["top_item"] == products[7]["name"]
++    assert [(m["orders"], m["spent"]) for m in stats["orders_per_month"]] == [(1, kept["total"])]
++    assert sum(d["orders"] for d in stats["orders_by_weekday"]) == 1
++
++
++def test_renaming_a_category_to_an_existing_name_is_refused(client, admin_headers):
++    first = client.post("/api/categories", json={"name": "Rename A"}, headers=admin_headers).json()
++    client.post("/api/categories", json={"name": "Rename B"}, headers=admin_headers)
++    url = f"/api/categories/{first['id']}"
++    r = client.put(url, json={"name": "Rename B"}, headers=admin_headers)
++    assert r.status_code == 400 and "already exists" in r.json()["detail"]
++    assert client.put(url, json={"name": "Rename A", "sort_order": 3}, headers=admin_headers).status_code == 200
++    assert client.put(url, json={"name": None}, headers=admin_headers).status_code == 422
++
++
++def test_product_fields_that_need_a_value_cannot_be_null(client, products, admin_headers):
++    url = f"/api/products/{products[0]['id']}"
++    for field in ("name", "price", "is_active", "low_stock_threshold"):
++        assert client.put(url, json={field: None}, headers=admin_headers).status_code == 422
++    assert client.put(url, json={"cost_price": None}, headers=admin_headers).status_code == 200
++
++
++def test_admin_cannot_deactivate_themselves(client, admin_headers):
++    me = client.get("/api/auth/me", headers=admin_headers).json()
++    r = client.put(f"/api/users/{me['id']}", json={"is_active": False}, headers=admin_headers)
++    assert r.status_code == 400
++    assert client.get("/api/auth/me", headers=admin_headers).status_code == 200
++
++
++def test_new_product_does_not_inherit_a_deleted_ones_history(client, admin_headers):
++    def create(name):
++        r = client.post("/api/products", json={"name": name, "price": 1, "stock": 1}, headers=admin_headers)
++        assert r.status_code == 201
++        return r.json()["id"]
++
++    old = create("Short-lived")
++    client.post(f"/api/products/{old}/restock", json={"quantity": 5}, headers=admin_headers)
++    client.post(
++        "/api/inventory/counts",
++        json={"items": [{"product_id": old, "counted": 4, "expected_stock": 6}]},
++        headers=admin_headers,
++    )
++    assert client.delete(f"/api/products/{old}", headers=admin_headers).status_code == 204
++    new = create("Successor")
++    try:
++        assert client.get(f"/api/products/{new}/restocks", headers=admin_headers).json() == []
++        history = client.get("/api/restocks", headers=admin_headers).json()
++        assert [r["product_id"] for r in history if r["product_name"] == "Short-lived"] == [None]
++    finally:
++        client.delete(f"/api/products/{new}", headers=admin_headers)
++
++
++def test_report_ranges_are_bounded(client, admin_headers):
++    assert client.get("/api/reports/sales-by-day?days=99999999999", headers=admin_headers).status_code == 422
++    assert client.get("/api/reports/top-products?limit=0", headers=admin_headers).status_code == 422
+diff --git a/tests/e2e/e2e.js b/tests/e2e/e2e.js
+index 31af745..d774374 100644
+--- a/tests/e2e/e2e.js
++++ b/tests/e2e/e2e.js
+@@ -234,6 +234,37 @@ server.listen(PORT, async () => {
+       }
+     });
+ 
++    await step("order times are shown in the browser's time zone", async () => {
++      const context = await browser.newContext({ timezoneId: "Europe/Stockholm", locale: "sv-SE" });
++      try {
++        const local = await context.newPage();
++        await local.goto(`http://127.0.0.1:${PORT}`, { waitUntil: "networkidle" });
++        const text = await local.evaluate(() => {
++          Modal.open("");
++          Kiosk.showLookup({
++            customer: { username: "tz", has_pin: false }, balance: 0, total_paid: 5, favorites: [], stats: null,
++            orders: [
++              { id: 1, created_at: "2026-06-30T22:30:00", status: "paid", total: 5, items: [] },
++              { id: 2, created_at: "2026-06-30T22:40:00", status: "cancelled", total: 7, items: [] },
++            ],
++          });
++          return document.querySelector("#modal-overlay .modal").textContent;
++        });
++        if (!text.includes("2026-07-01 00:30") || !text.includes("Juli 2026")) throw new Error("not local time: " + text);
++        if (!/2 order\(s\) — 5,00/.test(text)) throw new Error("cancelled order counted in the month: " + text);
++      } finally {
++        await context.close();
++      }
++    });
++
++    await step("customer: the All category is selected again after another one", async () => {
++      await page.locator(".category-pill", { hasText: "Snacks" }).click();
++      await page.locator(".category-pill", { hasText: /^All$/ }).click();
++      const active = await page.locator(".category-pill.active").allTextContents();
++      if (active.join() !== "All") throw new Error("active: " + active.join());
++      if (await page.evaluate(() => Kiosk.hasSession())) throw new Error("All counts as a session");
++    });
++
+     await step("customer: sees products in EUR", async () => {
+       const price = await page.locator(".product-price").first().textContent();
+       if (!price.includes("€")) throw new Error("not EUR: " + price);
+@@ -829,6 +860,35 @@ server.listen(PORT, async () => {
+       }
+     });
+ 
++    await step("customer: the cart and an idle kiosk follow price changes", async () => {
++      const setPrice = (id, price) => page.evaluate(async ([pid, value]) => {
++        const login = await fetch("/api/auth/login", {
++          method: "POST", headers: { "Content-Type": "application/json" },
++          body: JSON.stringify({ username: "admin", password: window.__adminPassword }),
++        }).then((r) => r.json());
++        const res = await fetch(`/api/products/${pid}`, {
++          method: "PUT", headers: { "Content-Type": "application/json", Authorization: `Bearer ${login.access_token}` },
++          body: JSON.stringify({ price: value }),
++        });
++        if (!res.ok) throw new Error("price change failed: " + res.status);
++      }, [id, price]);
++      await freshKiosk();
++      await page.evaluate((pw) => { window.__adminPassword = pw; }, process.env.E2E_ADMIN_PASSWORD || "test-admin-password");
++      const cola = await page.evaluate(() => Store.products.find((p) => p.name === "Cola"));
++      await page.locator(`.product-card .add-btn[data-id="${cola.id}"]`).click();
++      await setPrice(cola.id, 7.77);
++      try {
++        await page.evaluate(() => Kiosk.reloadShop());
++        if (await page.evaluate(() => Store.cart[0].price) !== 7.77) throw new Error("cart kept the old price");
++        await page.locator(".cart-btn", { hasText: "Cart" }).click();
++        const total = await page.locator("#cart-overlay .cart-total-row").textContent();
++        if (money(total) !== 7.77) throw new Error("cart total: " + total);
++      } finally {
++        await setPrice(cola.id, cola.price);
++        await freshKiosk();
++      }
++    });
++
+     const adminView = async (view, selector) => {
+       await page.evaluate((v) => { location.hash = "#admin/" + v; }, view);
+       await page.waitForSelector(selector, { timeout: 7000 });
+@@ -842,6 +902,21 @@ server.listen(PORT, async () => {
+       await page.waitForSelector("#product-form");
+     };
+ 
++    await step("admin: the user form opens with the saved name and status", async () => {
++      await adminView("users", ".edit-user");
++      await page.route("**/api/users", async (route) => { await new Promise((r) => setTimeout(r, 400)); await route.continue(); });
++      try {
++        await page.locator(".edit-user").first().click();
++        await page.waitForSelector("#user-form");
++        const active = await page.locator("#u-active").isChecked();
++        const name = await page.locator("#u-fullname").inputValue();
++        if (!active || !name) throw new Error(`form opened with active=${active}, name="${name}"`);
++      } finally {
++        await page.unroute("**/api/users");
++        await page.locator('#modal-overlay [data-action="modal-close"]').click();
++      }
++    });
++
+     await step("admin: per-product low-stock threshold puts it on the restock list", async () => {
+       await page.evaluate(() => document.getElementById("cart-overlay")?.remove());
+       await editProduct("Baseball Cap");
+diff --git a/tests/test_offline.py b/tests/test_offline.py
+index 95d8c65..7007fa8 100644
+--- a/tests/test_offline.py
++++ b/tests/test_offline.py
+@@ -149,5 +149,17 @@ class OfflineTests(unittest.TestCase):
+         self.assertFalse(any(self.root.glob(".offline-stage.*")))
+ 
+ 
++    def test_images_are_tagged_as_compose_expects(self):
++        self.assert_ok(self.run_script("build-offline.sh", "amd64"))
++        builds = [line for line in self.docker_log.read_text().splitlines() if line.startswith("buildx build")]
++        self.assertEqual(len(builds), 2)
++        compose = (ROOT / "docker-compose.yml").read_text()
++        for name, build in zip(("kiosk/backend", "kiosk/frontend"), builds, strict=True):
++            self.assertIn(f"image: {name}\n", compose)
++            self.assertIn(f"--tag {name}:latest ", build)
++        self.assert_ok(self.run_script("deploy-offline.sh", str(self.archive)))
++        self.assertIn("compose up -d --force-recreate --no-build --pull never", self.docker_log.read_text())
++
++
+ if __name__ == "__main__":
+     unittest.main()

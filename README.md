@@ -149,7 +149,7 @@ Releasing to prod = bump the image tags in `deploy/overlays/prod/kustomization.y
 python3.12 -m venv .venv && . .venv/bin/activate
 pip install --require-hashes -r requirements-dev.txt   # kiosk_common is on pytest's pythonpath
 ruff check .                     # lint
-pytest -v                        # 65 tests, including integration, unit and release checks
+pytest -v                        # 75 tests, including integration, unit and release checks
 node --check frontend/js/*.js    # frontend syntax (no build step)
 kubectl kustomize deploy/overlays/dev | kubeconform -strict -ignore-missing-schemas
 

@@ -2,6 +2,7 @@ from datetime import timedelta
 from typing import List, Optional
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request
+from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -65,21 +66,46 @@ def check_customer_pin(db: Session, pin_hasher: pins.PinHasher, customer: Custom
         raise HTTPException(status_code=429, detail=f"Too many wrong PINs. Try again in {minutes} minute(s).")
     if not pin:
         raise HTTPException(status_code=428, detail="PIN required")
+    # Count the attempt in SQL *before* verifying it, so parallel guesses cannot
+    # share one attempt; the fifth one locks the account while it is being checked.
+    attempts = func.coalesce(Customer.pin_failed_attempts, 0) + 1
+    is_last = attempts >= pins.MAX_FAILED_ATTEMPTS
+    lock_until = now + timedelta(minutes=pins.LOCK_MINUTES)
+    claimed = (
+        db.query(Customer)
+        .filter(
+            Customer.id == customer.id,
+            or_(Customer.pin_locked_until.is_(None), Customer.pin_locked_until <= now),
+        )
+        .update(
+            {
+                "pin_failed_attempts": case((is_last, 0), else_=attempts),
+                "pin_locked_until": case((is_last, lock_until), else_=None),
+            },
+            synchronize_session=False,
+        )
+    )
+    db.refresh(customer)
+    locked_by_this = claimed == 1 and customer.pin_locked_until is not None
+    db.commit()
+    if claimed != 1:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many wrong PINs. Try again in {pins.LOCK_MINUTES} minute(s).",
+        )
     if not pin_hasher.verify_pin(customer.pin_hash, pin):
-        customer.pin_failed_attempts = (customer.pin_failed_attempts or 0) + 1
-        if customer.pin_failed_attempts >= pins.MAX_FAILED_ATTEMPTS:
-            customer.pin_failed_attempts = 0
-            customer.pin_locked_until = now + timedelta(minutes=pins.LOCK_MINUTES)
+        if locked_by_this:
             audit.record(
                 db, Outbox, audit.KIOSK_ACTOR, "customer.pin_locked", "customer", customer.username,
                 f"{pins.MAX_FAILED_ATTEMPTS} wrong PINs; locked for {pins.LOCK_MINUTES} min",
             )
-        db.commit()
+            db.commit()
         raise HTTPException(status_code=403, detail="Wrong PIN")
-    if customer.pin_failed_attempts or customer.pin_locked_until:
-        customer.pin_failed_attempts = 0
-        customer.pin_locked_until = None
-        db.commit()
+    # In SQL: a parallel request may have changed the counters since they were read.
+    db.query(Customer).filter(Customer.id == customer.id).update(
+        {"pin_failed_attempts": 0, "pin_locked_until": None}, synchronize_session=False
+    )
+    db.commit()
 
 
 # ---- public / admin API ---------------------------------------------------

@@ -35,20 +35,22 @@ def stats_for(db: Session, username: str, next_due_date) -> CustomerStats:
 def stats_from_orders(db: Session, username: str, orders: list, next_due_date) -> CustomerStats:
     paid = sum(o.total for o in orders if o.status == "paid")
     pending = sum(o.total for o in orders if o.status == "pending")
-    total = sum(o.total for o in orders)
+    # A cancelled order was never bought: it is listed, but counts in no statistic.
+    bought = [o for o in orders if o.status != "cancelled"]
+    total = sum(o.total for o in bought)
     paid_orders = [o for o in orders if o.status == "paid"]
     count = len(orders)
 
     items_qty = (
         db.query(func.coalesce(func.sum(OrderItem.quantity), 0))
         .join(Order, Order.id == OrderItem.order_id)
-        .filter(Order.customer_username == username)
+        .filter(Order.customer_username == username, Order.status != "cancelled")
         .scalar()
     )
     top = (
         db.query(OrderItem.product_name, func.sum(OrderItem.quantity).label("qty"))
         .join(Order, Order.id == OrderItem.order_id)
-        .filter(Order.customer_username == username)
+        .filter(Order.customer_username == username, Order.status != "cancelled")
         .group_by(OrderItem.product_name)
         .order_by(func.sum(OrderItem.quantity).desc())
         .first()
@@ -58,7 +60,7 @@ def stats_from_orders(db: Session, username: str, orders: list, next_due_date) -
     month_spent = defaultdict(float)
     per_weekday = defaultdict(int)
     weekday_spent = defaultdict(float)
-    for o in orders:
+    for o in bought:
         key = o.created_at.strftime("%Y-%m")
         per_month[key] += 1
         month_spent[key] += o.total
@@ -76,7 +78,7 @@ def stats_from_orders(db: Session, username: str, orders: list, next_due_date) -
         total_spent=money(total),
         total_paid=money(paid),
         balance=money(pending),
-        avg_order=money(total / count) if count else 0.0,
+        avg_order=money(total / len(bought)) if bought else 0.0,
         items_bought=int(items_qty or 0),
         first_order_at=orders[0].created_at if orders else None,
         last_order_at=orders[-1].created_at if orders else None,
@@ -88,7 +90,7 @@ def stats_from_orders(db: Session, username: str, orders: list, next_due_date) -
         ),
         top_item=top[0] if top else None,
         top_item_qty=int(top[1]) if top else 0,
-        avg_orders_per_month=round(count / month_count, 2),
+        avg_orders_per_month=round(len(bought) / month_count, 2),
         busiest_day=WEEKDAY_NAMES[busiest] if busiest is not None else None,
         orders_per_month=[
             MonthAgg(month=k, orders=v, spent=money(month_spent[k])) for k, v in sorted(per_month.items())

@@ -7,7 +7,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
-from catalog_service.models import Outbox, Product, ProductBarcode, Restock
+from catalog_service.models import Outbox, Product, ProductBarcode, Restock, StockAdjustment
 from catalog_service.schemas import ProductCreate, ProductOut, ProductUpdate, RestockIn, RestockOut
 from kiosk_common import audit
 from kiosk_common.auth import Principal, get_current_user, get_optional_user
@@ -215,6 +215,12 @@ def delete_product(
         raise HTTPException(status_code=404, detail="Product not found")
     _remove_image_file(images_dir(request), product.image_path)
     audit.record(db, Outbox, user.username, "product.delete", "product", product.id, f"{product.name}; stock {product.stock}")
+    # The history keeps the name. Clear the id here too: SQLite (local runs) does not
+    # enforce ON DELETE SET NULL and may give the id to the next new product.
+    for history in (Restock, StockAdjustment):
+        db.query(history).filter(history.product_id == product_id).update(
+            {"product_id": None}, synchronize_session=False
+        )
     db.delete(product)
     db.commit()
 

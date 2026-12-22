@@ -81,12 +81,12 @@ def margins(request: Request, period: Literal["today", "week", "month", "all"] =
 
 
 @router.get("/top-products")
-def top_products(request: Request, limit: int = 10, basis: Basis = "sales"):
+def top_products(request: Request, limit: int = Query(default=10, ge=1, le=1000), basis: Basis = "sales"):
     return R.top_products_for_period(load(request).orders, None, limit, None, basis)
 
 
 @router.get("/sales-by-day")
-def sales_by_day(request: Request, days: int = 14, basis: Basis = "sales"):
+def sales_by_day(request: Request, days: int = Query(default=14, ge=1, le=3660), basis: Basis = "sales"):
     return R.sales_by_day(load(request).orders, utcnow() - timedelta(days=days), basis)
 
 

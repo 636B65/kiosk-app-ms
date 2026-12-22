@@ -38,11 +38,12 @@ def reserve_stock(data: StockRequest, db: Session = Depends(get_db)):
 
     Each line is one SQL statement (``stock = stock - q WHERE stock >= q``) so
     simultaneous orders never overwrite each other; a line that cannot be
-    fulfilled rolls back every line before it.
+    fulfilled rolls back every line before it. Rows are locked in product order, so
+    two orders with the same products in another order cannot deadlock on Postgres.
     """
     lines = []
     with db.begin():
-        for item in data.items:
+        for position, item in sorted(enumerate(data.items), key=lambda line: line[1].product_id):
             product = db.get(Product, item.product_id)
             if not product or not product.is_active:
                 raise HTTPException(status_code=400, detail=f"Product {item.product_id} not available")
@@ -55,14 +56,14 @@ def reserve_stock(data: StockRequest, db: Session = Depends(get_db)):
                     status_code=400,
                     detail=f"Insufficient stock for '{product.name}' ({product.stock} left)",
                 )
-            lines.append({
+            lines.append((position, {
                 "product_id": product.id,
                 "product_name": product.name,
                 "quantity": item.quantity,
                 "unit_price": product.effective_price,
                 "unit_cost": product.cost_price,
-            })
-    return {"items": lines}
+            }))
+    return {"items": [line for _, line in sorted(lines, key=lambda entry: entry[0])]}
 
 
 @router.post("/stock/release")

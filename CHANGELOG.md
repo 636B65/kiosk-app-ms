@@ -4,6 +4,27 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/); the newest `## [x.y.z]` heading is
 what `release.yml` tags and publishes.
 
+## [1.1.8] - 2026-12-23
+
+### Security
+
+- Wrong customer PINs sent at the same moment are now all counted. Before,
+  parallel guesses could share one attempt and so slip past the lock after five.
+- A failed backup no longer writes the database password to the log. `pg_dump` gets
+  it through the environment, not in its arguments.
+
+### Fixed
+
+- Backups work when the Postgres password contains `/`, as passwords made with the
+  README's `openssl rand -base64` often do.
+- Admins stay signed in while the auth service restarts: other services answer 502
+  instead of 401, and the public kiosk keeps working.
+- Two orders with the same products in a different order can no longer deadlock in Postgres.
+- Ported from [kiosk-app v1.6.6](https://github.com/636B65/kiosk-app/releases/tag/v1.6.6):
+  times in the browser's time zone, customer statistics without cancelled orders, cart
+  prices that follow price changes, a safe user form, clear errors when renaming a
+  category, and no inherited delivery history on new products.
+
 ## [1.1.7] - 2026-12-19
 
 ### Fixed

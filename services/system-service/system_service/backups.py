@@ -16,7 +16,7 @@ import tempfile
 import threading
 from datetime import datetime, timezone
 
-from sqlalchemy import create_engine
+from sqlalchemy import URL, create_engine, make_url
 
 from kiosk_common.http import ServiceClient
 from kiosk_common.timeutil import utcnow
@@ -106,11 +106,19 @@ def _dump_one(name: str, url: str, into: str) -> str:
     if url.startswith("postgresql"):
         target = os.path.join(into, f"{name}.dump")
         # pg_dump understands plain postgresql:// URIs, not SQLAlchemy driver suffixes.
-        dsn = re.sub(r"^postgresql\+\w+://", "postgresql://", url)
-        subprocess.run(
+        # The password goes in the environment: arguments show up in process lists and
+        # in the exception text (and so in the log) when the dump fails.
+        parsed = make_url(url)
+        dsn = URL.create(
+            "postgresql", parsed.username, None, parsed.host, parsed.port, parsed.database, parsed.query
+        ).render_as_string()
+        env = {**os.environ, **({"PGPASSWORD": str(parsed.password)} if parsed.password else {})}
+        result = subprocess.run(
             ["pg_dump", "--format=custom", "--no-owner", f"--dbname={dsn}", "-f", target],
-            check=True, capture_output=True, text=True, timeout=600,
+            check=False, capture_output=True, text=True, timeout=600, env=env,
         )
+        if result.returncode != 0:
+            raise RuntimeError(f"pg_dump of {name} failed: {result.stderr.strip()[-500:]}")
         return target
     if url.startswith("sqlite"):
         target = os.path.join(into, f"{name}.db")

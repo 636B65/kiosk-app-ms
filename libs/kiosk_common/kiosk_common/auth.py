@@ -74,13 +74,14 @@ class AuthVerifier:
 
 
 def introspect_resolver(auth_client: ServiceClient) -> Resolver:
-    """Resolver that asks the auth service (fails closed when it is unreachable)."""
+    """Resolver that asks the auth service.
+
+    An auth service that does not answer raises ``UpstreamError`` (a 502): access is
+    still refused, but not with a 401, which would sign the admin out in the browser.
+    """
 
     def resolve(token: str, payload: dict) -> Principal | None:
-        try:
-            data = auth_client.post("/internal/auth/introspect", json={"token": token})
-        except UpstreamError:
-            return None
+        data = auth_client.post("/internal/auth/introspect", json={"token": token})
         if not data or not data.get("active"):
             return None
         return Principal(
@@ -113,4 +114,7 @@ def get_optional_user(
     """The signed-in admin for public endpoints that show admins more, else None."""
     if not token:
         return None
-    return request.app.state.auth.verify(token)
+    try:
+        return request.app.state.auth.verify(token)
+    except UpstreamError:
+        return None  # The public part keeps working while the auth service restarts.
