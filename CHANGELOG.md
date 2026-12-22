@@ -16,7 +16,7 @@ what `release.yml` tags and publishes.
 ### Fixed
 
 - Backups work when the Postgres password contains `/`, as passwords made with the
-  README's `openssl rand -base64` often do.
+  former `openssl rand -base64` command in the README often did.
 - Admins stay signed in while the auth service restarts: other services answer 502
   instead of 401, and the public kiosk keeps working.
 - Two orders with the same products in a different order can no longer deadlock in Postgres.

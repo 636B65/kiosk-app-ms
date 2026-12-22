@@ -106,7 +106,7 @@ kubectl -n kiosk create secret generic kiosk-secrets \
   --from-literal=INTERNAL_TOKEN="$(openssl rand -base64 48)" \
   --from-literal=PIN_PEPPER="$(openssl rand -base64 48)" \
   --from-literal=ADMIN_PASSWORD='choose-a-strong-one' \
-  --from-literal=POSTGRES_PASSWORD="$(openssl rand -base64 24)"
+  --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 kubectl apply -k deploy/overlays/prod
 ```
 
