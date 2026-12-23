@@ -34,6 +34,11 @@ internal = APIRouter(prefix="/internal/customers", tags=["internal"], dependenci
 PIN_HEADER = "X-Customer-PIN"
 
 
+def stats_headers(request: Request) -> dict[str, str]:
+    zone = request.headers.get("X-Time-Zone", "")
+    return {"X-Time-Zone": zone} if zone.isascii() and len(zone) <= 128 else {}
+
+
 def orders_client(request: Request) -> ServiceClient:
     return request.app.state.clients["orders"]
 
@@ -116,7 +121,9 @@ def list_customers(
     request: Request, db: Session = Depends(get_db), _: Principal = Depends(get_current_user)
 ):
     customers = db.query(Customer).order_by(Customer.created_at.desc()).all()
-    summary = orders_client(request).get("/internal/orders/customers/stats")
+    summary = orders_client(request).get(
+        "/internal/orders/customers/stats", headers=stats_headers(request)
+    )
     by_user = summary.get("customers", {})
     empty = CustomerStats(next_due_date=summary.get("next_due_date"))
     result = []
@@ -168,7 +175,9 @@ def customer_lookup(
     # Staff skip the PIN only when they ask for it explicitly (the admin panel does).
     if not (as_admin and user is not None):
         check_customer_pin(db, hasher(request), customer, pin)
-    history = orders_client(request).get(f"/internal/orders/customers/{customer.username}/history")
+    history = orders_client(request).get(
+        f"/internal/orders/customers/{customer.username}/history", headers=stats_headers(request)
+    )
     return CustomerHistoryOut(
         customer=CustomerOut.model_validate(customer),
         balance=history["balance"],

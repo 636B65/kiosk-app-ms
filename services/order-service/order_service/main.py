@@ -8,10 +8,32 @@ from kiosk_common.auth import AuthVerifier, introspect_resolver
 from kiosk_common.db import Database
 from kiosk_common.http import ServiceClient
 from kiosk_common.outbox import OutboxRelay
+from kiosk_common.timeutil import utcnow
 from order_service import money_routers
 from order_service.config import Config
 from order_service.models import Base, Outbox
-from order_service.routers import RESERVATION_CANCEL_TOPIC, STOCK_RELEASE_TOPIC, internal, router
+from order_service.routers import (
+    RESERVATION_CANCEL_TOPIC,
+    RESERVATION_PENDING_TOPIC,
+    STOCK_RELEASE_TOPIC,
+    internal,
+    router,
+)
+
+
+class OrderRelay(OutboxRelay):
+    def flush(self) -> int:
+        # Claim expired reservations durably before any HTTP call. Even if
+        # the catalog response is lost or this process dies after delivery,
+        # checkout can no longer consume a cancellation as a pending order.
+        with self.database.session() as db:
+            db.query(Outbox).filter(
+                Outbox.topic == RESERVATION_PENDING_TOPIC,
+                Outbox.sent_at.is_(None),
+                Outbox.created_at <= utcnow(),
+            ).update({"topic": RESERVATION_CANCEL_TOPIC}, synchronize_session=False)
+            db.commit()
+        return super().flush()
 
 
 def stock_release_sink(catalog: ServiceClient):
@@ -44,7 +66,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         "customers": ServiceClient("customer service", config.customer_service_url, token, timeout),
         "settings": ServiceClient("settings service", config.settings_service_url, token, timeout),
     }
-    relay = OutboxRelay(
+    relay = OrderRelay(
         database,
         Outbox,
         {

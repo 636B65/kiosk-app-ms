@@ -1,6 +1,7 @@
 """Per-customer statistics computed over that customer's orders."""
 
 from collections import defaultdict
+from datetime import timezone, tzinfo
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -22,17 +23,17 @@ def totals_for(db: Session, username: str, status: str) -> float:
     return money(total)
 
 
-def stats_for(db: Session, username: str, next_due_date) -> CustomerStats:
+def stats_for(db: Session, username: str, next_due_date, zone: tzinfo) -> CustomerStats:
     orders = (
         db.query(Order)
         .filter(Order.customer_username == username)
         .order_by(Order.created_at.asc(), Order.id.asc())
         .all()
     )
-    return stats_from_orders(db, username, orders, next_due_date)
+    return stats_from_orders(db, username, orders, next_due_date, zone)
 
 
-def stats_from_orders(db: Session, username: str, orders: list, next_due_date) -> CustomerStats:
+def stats_from_orders(db: Session, username: str, orders: list, next_due_date, zone: tzinfo) -> CustomerStats:
     paid = sum(o.total for o in orders if o.status == "paid")
     pending = sum(o.total for o in orders if o.status == "pending")
     # A cancelled order was never bought: it is listed, but counts in no statistic.
@@ -61,11 +62,12 @@ def stats_from_orders(db: Session, username: str, orders: list, next_due_date) -
     per_weekday = defaultdict(int)
     weekday_spent = defaultdict(float)
     for o in bought:
-        key = o.created_at.strftime("%Y-%m")
-        per_month[key] += 1
-        month_spent[key] += o.total
-        per_weekday[o.created_at.weekday()] += 1
-        weekday_spent[o.created_at.weekday()] += o.total
+        local = o.created_at.replace(tzinfo=timezone.utc).astimezone(zone)
+        month = local.strftime("%Y-%m")
+        per_month[month] += 1
+        month_spent[month] += o.total
+        per_weekday[local.weekday()] += 1
+        weekday_spent[local.weekday()] += o.total
 
     busiest = max(per_weekday, key=per_weekday.get) if per_weekday else None
     month_count = len(per_month) or 1

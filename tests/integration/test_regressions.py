@@ -123,8 +123,8 @@ def _checkout(client, product, quantity=1):
 
 def _open_cancellations(stack):
     with stack.apps["orders"].state.database.session() as db:
-        topic = order_routers.RESERVATION_CANCEL_TOPIC
-        return db.query(Outbox).filter(Outbox.topic == topic, Outbox.sent_at.is_(None)).count()
+        topics = (order_routers.RESERVATION_PENDING_TOPIC, order_routers.RESERVATION_CANCEL_TOPIC)
+        return db.query(Outbox).filter(Outbox.topic.in_(topics), Outbox.sent_at.is_(None)).count()
 
 
 @pytest.mark.parametrize("arrives", ["before the cancellation", "after the cancellation", "never"])
@@ -167,6 +167,7 @@ def test_a_crash_between_reservation_and_order_gives_the_stock_back(client, stac
     stack.flush_outboxes()
     assert _product(client, "Cola")["stock"] == cola["stock"] - 3, "a checkout in progress is left alone"
     later = utcnow() + order_routers.CHECKOUT_DEADLINE
+    monkeypatch.setattr("order_service.main.utcnow", lambda: later)
     monkeypatch.setattr("kiosk_common.outbox.utcnow", lambda: later)
     stack.flush_outboxes()
     assert _product(client, "Cola")["stock"] == cola["stock"]
@@ -215,3 +216,57 @@ def test_old_delivered_events_are_deleted(stack):
         assert [row.payload for row in left.order_by(Outbox.id)] == ['{"n": 1}', '{"n": 2}']
         left.delete()
         db.commit()
+
+
+def test_customer_calendar_uses_browser_zone(client, stack, admin_headers):
+    from datetime import datetime
+
+    order = _buy(client, "localcalendar", (_product(client, "Cola"), 1))
+    with stack.apps["orders"].state.database.session() as db:
+        db.get(Order, order["id"]).created_at = datetime(2026, 6, 30, 22, 30)
+        db.commit()
+
+    url = "/api/customers/localcalendar"
+    headers = {"X-Time-Zone": "Europe/Stockholm"}
+    stats = client.get(url, headers=headers).json()["stats"]
+    assert stats["orders_per_month"][0]["month"] == "2026-07"
+    assert stats["busiest_day"] == "Wed"
+    customers = client.get("/api/customers", headers={**admin_headers, **headers}).json()
+    assert next(c["stats"] for c in customers if c["username"] == "localcalendar") == stats
+    for extra in ({}, {"X-Time-Zone": "Not/AZone"}):
+        utc_stats = client.get(url, headers=extra).json()["stats"]
+        assert utc_stats["orders_per_month"][0]["month"] == "2026-06"
+        assert utc_stats["busiest_day"] == "Tue"
+
+
+def test_lost_cancellation_reply_cannot_turn_into_a_sale(client, stack, monkeypatch):
+    stack.flush_outboxes()
+    cola = _product(client, "Cola")
+    orders = stack.apps["orders"].state
+    catalog = orders.clients["catalog"]
+    post = catalog.post
+    later = utcnow() + order_routers.CHECKOUT_DEADLINE + timedelta(seconds=1)
+    # The relay can be on another replica. Keep checkout's clock behind it
+    # to prove the durable state transition, independent of the deadline check.
+    monkeypatch.setattr("order_service.main.utcnow", lambda: later)
+    monkeypatch.setattr("kiosk_common.outbox.utcnow", lambda: later)
+
+    def lose_reply(path, json=None, **kwargs):
+        answer = post(path, json=json, **kwargs)
+        if path == "/internal/stock/cancel-reservation":
+            raise order_routers.UpstreamError("catalog service", 503, "reply lost", unreachable=True)
+        if path == "/internal/stock/reserve":
+            orders.relay.flush()
+        return answer
+
+    monkeypatch.setattr(catalog, "post", lose_reply)
+    with orders.database.session() as db:
+        before = db.query(Order).count()
+        assert _checkout(client, cola).status_code == 503
+        assert db.query(Order).count() == before
+    assert _product(client, "Cola")["stock"] == cola["stock"]
+    assert _open_cancellations(stack) == 1
+    monkeypatch.setattr(catalog, "post", post)
+    stack.flush_outboxes()
+    assert _open_cancellations(stack) == 0
+    assert _product(client, "Cola")["stock"] == cola["stock"]

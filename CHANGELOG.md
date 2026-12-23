@@ -4,6 +4,17 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/); the newest `## [x.y.z]` heading is
 what `release.yml` tags and publishes.
 
+## [1.1.11] - 2026-12-23
+
+### Fixed
+
+- Make stock cancellation final before contacting the catalog. A lost
+  cancellation response can no longer leave a sale with its stock restored.
+- Wait for a healthy catalog before rolling out the order service in Argo CD
+  production syncs. For manual deployments, update the catalog first.
+- Sync [kiosk-app v1.6.7](https://github.com/636B65/kiosk-app/releases/tag/v1.6.7)
+  and use the browser time zone for monthly and weekday purchase statistics.
+
 ## [1.1.10] - 2026-12-23
 
 ### Fixed

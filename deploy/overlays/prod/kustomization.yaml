@@ -11,23 +11,23 @@ resources:
 
 images:
   - name: ghcr.io/636b65/kiosk-app-ms/auth-service
-    newTag: 1.1.10
+    newTag: 1.1.11
   - name: ghcr.io/636b65/kiosk-app-ms/catalog-service
-    newTag: 1.1.10
+    newTag: 1.1.11
   - name: ghcr.io/636b65/kiosk-app-ms/customer-service
-    newTag: 1.1.10
+    newTag: 1.1.11
   - name: ghcr.io/636b65/kiosk-app-ms/order-service
-    newTag: 1.1.10
+    newTag: 1.1.11
   - name: ghcr.io/636b65/kiosk-app-ms/settings-service
-    newTag: 1.1.10
+    newTag: 1.1.11
   - name: ghcr.io/636b65/kiosk-app-ms/audit-service
-    newTag: 1.1.10
+    newTag: 1.1.11
   - name: ghcr.io/636b65/kiosk-app-ms/report-service
-    newTag: 1.1.10
+    newTag: 1.1.11
   - name: ghcr.io/636b65/kiosk-app-ms/system-service
-    newTag: 1.1.10
+    newTag: 1.1.11
   - name: ghcr.io/636b65/kiosk-app-ms/frontend
-    newTag: 1.1.10
+    newTag: 1.1.11
 
 replicas:
   - name: auth-service
@@ -48,3 +48,15 @@ replicas:
 patches:
   - path: ingress-patch.yaml
   - path: postgres-storage-patch.yaml
+  # Wait for the default wave (including the catalog schema migration).
+  - target:
+      group: apps
+      kind: Deployment
+      name: order-service
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: order-service
+        annotations:
+          argocd.argoproj.io/sync-wave: "1"
