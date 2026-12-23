@@ -4,6 +4,14 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/); the newest `## [x.y.z]` heading is
 what `release.yml` tags and publishes.
 
+## [1.1.9] - 2026-12-23
+
+### Changed
+
+- Update FastAPI from 0.168.1 to 0.168.3, Uvicorn from 0.57.0 to 0.58.0,
+  python-multipart from 0.0.34 to 0.0.37 and PyYAML from 6.0.4 to 6.0.5.
+- Refresh the Python 3.12 and PostgreSQL 16 base images.
+
 ## [1.1.8] - 2026-12-23
 
 ### Security
