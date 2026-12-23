@@ -22,7 +22,7 @@ RUN apt-get -o Acquire::Retries=5 update \
         apt-get -o Acquire::Retries=5 install -y --no-install-recommends postgresql-client \
         && pg_dump --version; \
     fi \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata
+    && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
