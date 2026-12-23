@@ -12,7 +12,7 @@ from kiosk_common.http import ServiceClient, UpstreamError
 from kiosk_common.internal import require_internal
 from kiosk_common.money import money
 from kiosk_common.outbox import publish
-from kiosk_common.timeutil import parse_dt, utcnow
+from kiosk_common.timeutil import parse_dt, stats_zone, utcnow
 from kiosk_common.usernames import normalize_username
 from order_service.due_dates import due_time_from_settings
 from order_service.models import ExtraPayment, Order, OrderItem, Outbox
@@ -42,6 +42,7 @@ ALLOWED_TRANSITIONS = {
     "cancelled": set(),
 }
 STOCK_RELEASE_TOPIC = "stock.release"
+RESERVATION_PENDING_TOPIC = "stock.pending_reservation"
 RESERVATION_CANCEL_TOPIC = "stock.cancel_reservation"
 # A checkout that has not written its order by then has failed.
 CHECKOUT_DEADLINE = timedelta(minutes=2)
@@ -76,7 +77,7 @@ def _queue_reservation_cancel(db: Session, items: list[dict]) -> tuple[int, str]
     """
     reservation_id = str(uuid4())
     undo = publish(
-        db, Outbox, RESERVATION_CANCEL_TOPIC, {"reservation_id": reservation_id, "items": items},
+        db, Outbox, RESERVATION_PENDING_TOPIC, {"reservation_id": reservation_id, "items": items},
         not_before=utcnow() + CHECKOUT_DEADLINE,
     )
     db.commit()
@@ -139,7 +140,11 @@ def create_order(data: OrderCreate, request: Request, db: Session = Depends(get_
 
     items = [item.model_dump() for item in data.items]
     undo_id, reservation_id = _queue_reservation_cancel(db, items)
-    undo = db.query(Outbox).filter(Outbox.id == undo_id, Outbox.sent_at.is_(None))
+    # Only a pending reservation can become an order. The relay commits
+    # the switch to cancellation before contacting the catalog.
+    undo = db.query(Outbox).filter(
+        Outbox.id == undo_id, Outbox.topic == RESERVATION_PENDING_TOPIC, Outbox.sent_at.is_(None)
+    )
     try:
         reserved = clients["catalog"].post(
             "/internal/stock/reserve", json={"items": items, "reservation_id": reservation_id}
@@ -167,7 +172,7 @@ def create_order(data: OrderCreate, request: Request, db: Session = Depends(get_
         order.subtotal = money(subtotal)
         order.total = money(subtotal)
         db.add(order)
-        if undo.delete(synchronize_session=False) != 1:
+        if undo.filter(Outbox.created_at > utcnow()).delete(synchronize_session=False) != 1:
             raise HTTPException(status_code=503, detail="The checkout took too long. Please try again.")
         db.commit()
     except Exception:
@@ -261,6 +266,7 @@ def customers_stats(request: Request, db: Session = Depends(get_db)):
     """Balance, totals and statistics for every customer with orders (admin list)."""
     due = _due_date(request)
     orders = db.query(Order).filter(Order.customer_username.isnot(None)).order_by(Order.created_at, Order.id).all()
+    zone = stats_zone(request.headers.get("X-Time-Zone"))
     grouped: dict[str, list] = {}
     for order in orders:
         grouped.setdefault(order.customer_username, []).append(order)
@@ -270,7 +276,7 @@ def customers_stats(request: Request, db: Session = Depends(get_db)):
             balance=money(sum(o.total for o in rows if o.status == "pending")),
             total_paid=money(sum(o.total for o in rows if o.status == "paid")),
             order_count=len(rows),
-            stats=stats_from_orders(db, username, rows, due),
+            stats=stats_from_orders(db, username, rows, due, zone),
         )
     return CustomersStatsOut(next_due_date=due, customers=result)
 
@@ -289,7 +295,7 @@ def customer_history(username: str, request: Request, db: Session = Depends(get_
         balance=totals_for(db, name, "pending"),
         total_paid=totals_for(db, name, "paid"),
         orders=orders,
-        stats=stats_for(db, name, _due_date(request)),
+        stats=stats_for(db, name, _due_date(request), stats_zone(request.headers.get("X-Time-Zone"))),
         favorites=_favorites(request, db, name),
     )
 

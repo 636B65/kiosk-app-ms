@@ -29,3 +29,14 @@ def test_invalid_release_leaves_overlay_alone(tmp_path):
     result = subprocess.run(["bash", ROOT / "scripts/pin-images.sh", "main", overlay])
     assert result.returncode != 0
     assert overlay.read_text() == original
+
+
+def test_production_orders_wait_for_the_catalog():
+    overlay = yaml.safe_load((ROOT / "deploy/overlays/prod/kustomization.yaml").read_text())
+    waves = {}
+    for patch in overlay["patches"]:
+        target = patch.get("target", {})
+        if target.get("kind") == "Deployment":
+            annotations = yaml.safe_load(patch["patch"])["metadata"]["annotations"]
+            waves[target["name"]] = int(annotations["argocd.argoproj.io/sync-wave"])
+    assert waves["order-service"] > waves.get("catalog-service", 0)
