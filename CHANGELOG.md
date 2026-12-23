@@ -4,6 +4,21 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/); the newest `## [x.y.z]` heading is
 what `release.yml` tags and publishes.
 
+## [1.1.10] - 2026-12-23
+
+### Fixed
+
+- A checkout that fails after the stock was reserved always gives it back. Before, the
+  products stayed reserved when the catalog's answer timed out or the order service
+  stopped before it had written the order.
+- Delivered events are deleted from the `outbox` tables after 7 days; they were kept forever.
+
+### Upgrade
+
+- Deploy the catalog service before the order service. The new `stock_reservations` table
+  is created at startup. Stock lost to earlier failed checkouts is not restored; correct
+  it with an inventory count.
+
 ## [1.1.9] - 2026-12-23
 
 ### Changed

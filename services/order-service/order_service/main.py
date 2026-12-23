@@ -11,7 +11,7 @@ from kiosk_common.outbox import OutboxRelay
 from order_service import money_routers
 from order_service.config import Config
 from order_service.models import Base, Outbox
-from order_service.routers import STOCK_RELEASE_TOPIC, internal, router
+from order_service.routers import RESERVATION_CANCEL_TOPIC, STOCK_RELEASE_TOPIC, internal, router
 
 
 def stock_release_sink(catalog: ServiceClient):
@@ -21,6 +21,14 @@ def stock_release_sink(catalog: ServiceClient):
             if "operation_id" in event:
                 payload["operation_id"] = event["operation_id"]
             catalog.post("/internal/stock/release", json=payload)
+
+    return send
+
+
+def reservation_cancel_sink(catalog: ServiceClient):
+    def send(events: list[dict]) -> None:
+        for event in events:
+            catalog.post("/internal/stock/cancel-reservation", json=event)
 
     return send
 
@@ -39,7 +47,11 @@ def create_app(config: Config | None = None) -> FastAPI:
     relay = OutboxRelay(
         database,
         Outbox,
-        {"audit": audit_sink(clients["audit"]), STOCK_RELEASE_TOPIC: stock_release_sink(clients["catalog"])},
+        {
+            "audit": audit_sink(clients["audit"]),
+            STOCK_RELEASE_TOPIC: stock_release_sink(clients["catalog"]),
+            RESERVATION_CANCEL_TOPIC: reservation_cancel_sink(clients["catalog"]),
+        },
         config.outbox_interval_seconds,
     )
 

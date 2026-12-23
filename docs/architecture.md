@@ -27,14 +27,21 @@ kiosk ─► order-service
                (failed attempts are committed even though the order fails)
           2. settings-service  GET /api/settings  -> payment_due_date
              - overdue (date passed) AND a pending order here -> 403 unpaid block
-          3. catalog-service   POST /internal/stock/reserve {items}
+          3. outbox: queue "cancel reservation <id>", due in 2 minutes (committed)
+          4. catalog-service   POST /internal/stock/reserve {items, reservation_id}
              - one transaction, one `UPDATE ... SET stock = stock - q WHERE stock >= q`
                per line; any shortfall rolls back every line (400 with the
                product name and what is left) and returns the price snapshot
-          4. order row + lines (unit_price, unit_cost snapshot) committed here
-             - if the write fails, queue a durable stock release after rolling back
-               the failed transaction
+          5. order row + lines (unit_price, unit_cost snapshot) committed here,
+             together with the removal of the queued cancellation
+             - if step 4 or 5 fails, the cancellation is sent at once; if the order
+               service stops in between, another replica or the restart sends it when due
 ```
+
+The catalog records each reservation ID with the stock change (one short row per
+checkout, kept like the orders). Cancelling is safe whether or not the reservation was
+made: stock is given back at most once, and a reservation that arrives after its
+cancellation is refused.
 
 Stock therefore never goes negative and simultaneous checkouts never oversell
 (covered by `test_simultaneous_checkouts_never_oversell`). A customer row may
@@ -76,7 +83,7 @@ settings; uploaded QR codes are rows in the settings database, served at `/api/i
 table in the same transaction as the change. A relay thread in each service
 (`OUTBOX_INTERVAL_SECONDS`, `SELECT ... FOR UPDATE SKIP LOCKED` on Postgres so
 replicas never double-deliver) posts batches to
-`POST /internal/audit/events` and marks them sent. The audit service is therefore
+`POST /internal/audit/events` and marks them sent. Sent rows are deleted after 7 days. The audit service is therefore
 eventually consistent (seconds), but no entry is ever lost or written without
 its change. The system service has no database and sends its two events
 (`backup.create`, `backup.download`) directly.

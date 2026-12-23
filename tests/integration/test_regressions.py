@@ -1,9 +1,15 @@
 """Regressions: one test per fixed bug (each fails without its fix)."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 
 import httpx
 import pytest
+
+from kiosk_common.outbox import RETENTION, publish
+from kiosk_common.timeutil import utcnow
+from order_service import routers as order_routers
+from order_service.models import Order, Outbox
 
 
 def _product(client, name):
@@ -108,3 +114,104 @@ def test_auth_outage_does_not_sign_admins_out(client, stack, admin_headers):
         auth_client._client.close()
         auth_client._client = working
     assert client.get("/api/restocks", headers=admin_headers).status_code == 200
+
+
+def _checkout(client, product, quantity=1):
+    items = [{"product_id": product["id"], "quantity": quantity}]
+    return client.post("/api/orders", json={"customer_username": "unlucky", "items": items})
+
+
+def _open_cancellations(stack):
+    with stack.apps["orders"].state.database.session() as db:
+        topic = order_routers.RESERVATION_CANCEL_TOPIC
+        return db.query(Outbox).filter(Outbox.topic == topic, Outbox.sent_at.is_(None)).count()
+
+
+@pytest.mark.parametrize("arrives", ["before the cancellation", "after the cancellation", "never"])
+def test_a_reservation_that_times_out_gives_the_stock_back(client, stack, monkeypatch, arrives):
+    stack.flush_outboxes()
+    cola = _product(client, "Cola")
+    catalog = stack.apps["orders"].state.clients["catalog"]
+    post, late = catalog.post, []
+
+    def timing_out(path, json=None, **kwargs):
+        if path == "/internal/stock/reserve":
+            if arrives == "before the cancellation":
+                post(path, json=json, **kwargs)
+            late.append(json)
+            raise order_routers.UpstreamError("catalog service", 503, "timed out", unreachable=True)
+        return post(path, json=json, **kwargs)
+
+    monkeypatch.setattr(catalog, "post", timing_out)
+    assert _checkout(client, cola, 2).status_code == 502
+    stack.flush_outboxes()
+    if arrives == "after the cancellation":
+        with pytest.raises(order_routers.UpstreamError, match="409"):
+            post("/internal/stock/reserve", json=late[0])
+    stack.flush_outboxes()
+    assert _product(client, "Cola")["stock"] == cola["stock"]
+    assert _open_cancellations(stack) == 0
+    # A repeated delivery changes nothing.
+    post("/internal/stock/cancel-reservation", json=late[0])
+    assert _product(client, "Cola")["stock"] == cola["stock"]
+
+
+def test_a_crash_between_reservation_and_order_gives_the_stock_back(client, stack, monkeypatch):
+    stack.flush_outboxes()
+    cola = _product(client, "Cola")
+    with stack.apps["orders"].state.database.session() as db:
+        items = [{"product_id": cola["id"], "quantity": 3}]
+        _, reservation_id = order_routers._queue_reservation_cancel(db, items)
+    catalog = stack.apps["orders"].state.clients["catalog"]
+    catalog.post("/internal/stock/reserve", json={"items": items, "reservation_id": reservation_id})
+    stack.flush_outboxes()
+    assert _product(client, "Cola")["stock"] == cola["stock"] - 3, "a checkout in progress is left alone"
+    later = utcnow() + order_routers.CHECKOUT_DEADLINE
+    monkeypatch.setattr("kiosk_common.outbox.utcnow", lambda: later)
+    stack.flush_outboxes()
+    assert _product(client, "Cola")["stock"] == cola["stock"]
+
+
+def test_an_order_is_not_written_once_its_reservation_was_cancelled(client, stack, monkeypatch):
+    stack.flush_outboxes()
+    cola = _product(client, "Cola")
+    monkeypatch.setattr(order_routers, "CHECKOUT_DEADLINE", timedelta(0))
+    catalog = stack.apps["orders"].state.clients["catalog"]
+    post = catalog.post
+
+    def slow(path, json=None, **kwargs):
+        answer = post(path, json=json, **kwargs)
+        if path == "/internal/stock/reserve":
+            stack.apps["orders"].state.relay.flush()
+        return answer
+
+    monkeypatch.setattr(catalog, "post", slow)
+    with stack.apps["orders"].state.database.session() as db:
+        before = db.query(Order).count()
+        assert _checkout(client, cola).status_code == 503
+        assert db.query(Order).count() == before
+    assert _product(client, "Cola")["stock"] == cola["stock"]
+
+
+def test_successful_and_refused_checkouts_leave_nothing_to_cancel(client, stack):
+    stack.flush_outboxes()
+    cola = _product(client, "Cola")
+    assert _checkout(client, cola).status_code == 201
+    assert _checkout(client, cola, cola["stock"]).status_code == 400
+    stack.flush_outboxes()
+    assert _open_cancellations(stack) == 0
+    assert _product(client, "Cola")["stock"] == cola["stock"] - 1
+
+
+def test_old_delivered_events_are_deleted(stack):
+    app = stack.apps["orders"]
+    old = utcnow() - RETENTION - timedelta(minutes=1)
+    with app.state.database.session() as db:
+        rows = [publish(db, Outbox, "prune-test", {"n": n}, not_before=old) for n in range(3)]
+        rows[0].sent_at, rows[1].sent_at = old, utcnow()
+        db.commit()
+        assert app.state.relay.prune() == 1
+        left = db.query(Outbox).filter(Outbox.topic == "prune-test")
+        assert [row.payload for row in left.order_by(Outbox.id)] == ['{"n": 1}', '{"n": 2}']
+        left.delete()
+        db.commit()

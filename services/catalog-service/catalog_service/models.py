@@ -15,6 +15,14 @@ class StockRelease(Base):
     operation_id = Column(String(36), primary_key=True)
 
 
+class StockReservation(Base):
+    """One row per reservation of a checkout, or per cancellation that came first."""
+
+    __tablename__ = "stock_reservations"
+
+    reservation_id = Column(String(36), primary_key=True)
+
+
 class Category(Base):
     __tablename__ = "categories"
 

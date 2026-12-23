@@ -9,10 +9,11 @@ from sqlalchemy.orm import Session, joinedload
 from catalog_service.models import Product, StockAdjustment
 from catalog_service.schemas import (
     ProductInternalOut,
+    ReservationCancelRequest,
     ReserveResult,
     StockAdjustmentOut,
     StockReleaseRequest,
-    StockRequest,
+    StockReserveRequest,
 )
 from kiosk_common.db import get_db
 from kiosk_common.internal import require_internal
@@ -32,8 +33,28 @@ def _internal_out(product: Product) -> ProductInternalOut:
     )
 
 
+def _claim(db: Session, table: str, column: str, key: str) -> bool:
+    """Insert ``key``; False if it is there already.
+
+    SQLite and PostgreSQL both arbitrate duplicate requests on the unique key:
+    the second one waits until the first has committed or rolled back.
+    """
+    result = db.execute(
+        text(f"INSERT INTO {table} ({column}) VALUES (:key) ON CONFLICT ({column}) DO NOTHING"), {"key": key}
+    )
+    return result.rowcount == 1
+
+
+def _give_back(db: Session, items) -> None:
+    for item in sorted(items, key=lambda line: line.product_id):
+        db.execute(
+            text("UPDATE products SET stock = stock + :quantity WHERE id = :product_id"),
+            {"product_id": item.product_id, "quantity": item.quantity},
+        )
+
+
 @router.post("/stock/reserve", response_model=ReserveResult)
-def reserve_stock(data: StockRequest, db: Session = Depends(get_db)):
+def reserve_stock(data: StockReserveRequest, db: Session = Depends(get_db)):
     """Take stock for an order, all lines or none, and return the price snapshot.
 
     Each line is one SQL statement (``stock = stock - q WHERE stock >= q``) so
@@ -43,6 +64,8 @@ def reserve_stock(data: StockRequest, db: Session = Depends(get_db)):
     """
     lines = []
     with db.begin():
+        if data.reservation_id is not None and not _claim(db, "stock_reservations", "reservation_id", data.reservation_id):
+            raise HTTPException(status_code=409, detail="The reservation was cancelled or already made")
         for position, item in sorted(enumerate(data.items), key=lambda line: line[1].product_id):
             product = db.get(Product, item.product_id)
             if not product or not product.is_active:
@@ -68,24 +91,26 @@ def reserve_stock(data: StockRequest, db: Session = Depends(get_db)):
 
 @router.post("/stock/release")
 def release_stock(data: StockReleaseRequest, db: Session = Depends(get_db)):
-    """Give stock back (a cancelled order, or an order that failed after reserving)."""
+    """Give the stock of a cancelled order back."""
     with db.begin():
-        if data.operation_id is not None:
-            # SQLite and PostgreSQL both arbitrate duplicate requests on the unique key.
-            marked = db.execute(
-                text(
-                    "INSERT INTO stock_releases (operation_id) VALUES (:operation_id) "
-                    "ON CONFLICT (operation_id) DO NOTHING"
-                ),
-                {"operation_id": data.operation_id},
-            )
-            if marked.rowcount == 0:
-                return {"released": len(data.items)}
-        for item in data.items:
-            db.execute(
-                text("UPDATE products SET stock = stock + :quantity WHERE id = :product_id"),
-                {"product_id": item.product_id, "quantity": item.quantity},
-            )
+        if data.operation_id is None or _claim(db, "stock_releases", "operation_id", data.operation_id):
+            _give_back(db, data.items)
+    return {"released": len(data.items)}
+
+
+@router.post("/stock/cancel-reservation")
+def cancel_reservation(data: ReservationCancelRequest, db: Session = Depends(get_db)):
+    """Undo a reservation whose order was never written, whether or not it was made.
+
+    The order service cannot know that after a timeout. A reservation that was
+    made is given back once; one that has not arrived yet is refused when it does.
+    """
+    with db.begin():
+        if not _claim(db, "stock_releases", "operation_id", data.reservation_id):
+            return {"released": 0}
+        if _claim(db, "stock_reservations", "reservation_id", data.reservation_id):
+            return {"released": 0}  # nothing was reserved
+        _give_back(db, data.items)
     return {"released": len(data.items)}
 
 

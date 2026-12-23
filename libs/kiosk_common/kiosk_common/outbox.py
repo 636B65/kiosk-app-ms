@@ -5,11 +5,14 @@ stock to give back after a failed call) into its own ``outbox`` table in the
 same transaction as the change itself. A background relay then delivers them
 over HTTP and marks them sent, retrying until it succeeds. The change and the
 event are therefore never out of step, even if the other service is down.
+Delivered events are deleted after a week.
 """
 
 import json
 import logging
 import threading
+import time
+from datetime import datetime, timedelta
 from typing import Callable
 
 from sqlalchemy import Column, DateTime, Integer, String, Text
@@ -18,6 +21,10 @@ from kiosk_common.db import Database
 from kiosk_common.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
+
+# Delivered events are kept this long for troubleshooting, then deleted.
+RETENTION = timedelta(days=7)
+PRUNE_INTERVAL_SECONDS = 3600
 
 Sink = Callable[[list[dict]], None]
 
@@ -31,6 +38,7 @@ def make_outbox_model(base):
         id = Column(Integer, primary_key=True)
         topic = Column(String(64), nullable=False, index=True)
         payload = Column(Text, nullable=False)
+        # Not delivered before this time; in the future for a delayed event.
         created_at = Column(DateTime, default=utcnow, nullable=False)
         attempts = Column(Integer, default=0, nullable=False)
         sent_at = Column(DateTime, nullable=True, index=True)
@@ -39,9 +47,11 @@ def make_outbox_model(base):
     return Outbox
 
 
-def publish(db, outbox_model, topic: str, payload: dict) -> None:
+def publish(db, outbox_model, topic: str, payload: dict, not_before: datetime | None = None):
     """Queue an event in the caller's transaction (the caller commits)."""
-    db.add(outbox_model(topic=topic, payload=json.dumps(payload, default=str)))
+    event = outbox_model(topic=topic, payload=json.dumps(payload, default=str), created_at=not_before or utcnow())
+    db.add(event)
+    return event
 
 
 class OutboxRelay:
@@ -60,6 +70,7 @@ class OutboxRelay:
         self.sinks = sinks
         self.interval = interval_seconds
         self.batch_size = batch_size
+        self.next_prune = 0.0
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self._run, name="outbox-relay", daemon=True)
 
@@ -85,12 +96,22 @@ class OutboxRelay:
         with self.database.session() as db:
             return db.query(self.model).filter(self.model.sent_at.is_(None)).count()
 
+    def prune(self) -> int:
+        """Delete events delivered longer ago than ``RETENTION``; returns how many."""
+        model = self.model
+        with self.database.session() as db:
+            deleted = (
+                db.query(model).filter(model.sent_at < utcnow() - RETENTION).delete(synchronize_session=False)
+            )
+            db.commit()
+            return deleted
+
     def _deliver_batch(self, topic: str, sink: Sink) -> int:
         model = self.model
         with self.database.session() as db:
             query = (
                 db.query(model)
-                .filter(model.topic == topic, model.sent_at.is_(None))
+                .filter(model.topic == topic, model.sent_at.is_(None), model.created_at <= utcnow())
                 .order_by(model.id)
                 .limit(self.batch_size)
             )
@@ -122,5 +143,8 @@ class OutboxRelay:
         while not self.stopped.wait(self.interval):
             try:
                 self.flush()
+                if time.monotonic() >= self.next_prune:
+                    self.prune()
+                    self.next_prune = time.monotonic() + PRUNE_INTERVAL_SECONDS
             except Exception:
                 logger.exception("outbox relay failed")

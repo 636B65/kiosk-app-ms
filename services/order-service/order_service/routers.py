@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import List, Optional
 from uuid import uuid4
 
@@ -41,6 +42,9 @@ ALLOWED_TRANSITIONS = {
     "cancelled": set(),
 }
 STOCK_RELEASE_TOPIC = "stock.release"
+RESERVATION_CANCEL_TOPIC = "stock.cancel_reservation"
+# A checkout that has not written its order by then has failed.
+CHECKOUT_DEADLINE = timedelta(minutes=2)
 
 OVERDUE_DETAIL = (
     "The payment due date has passed and your previous order is still unpaid. "
@@ -62,6 +66,21 @@ def _queue_stock_release(db: Session, items: list[dict], reason: str) -> None:
     publish(db, Outbox, STOCK_RELEASE_TOPIC, {
         "items": items, "reason": reason, "operation_id": str(uuid4()),
     })
+
+
+def _queue_reservation_cancel(db: Session, items: list[dict]) -> tuple[int, str]:
+    """Queue the cancellation of a reservation before making it.
+
+    The order removes it again in its own transaction. Whatever goes wrong in
+    between (a timeout, a crash, a failed write), the stock is given back.
+    """
+    reservation_id = str(uuid4())
+    undo = publish(
+        db, Outbox, RESERVATION_CANCEL_TOPIC, {"reservation_id": reservation_id, "items": items},
+        not_before=utcnow() + CHECKOUT_DEADLINE,
+    )
+    db.commit()
+    return undo.id, reservation_id
 
 
 # ---- admin API --------------------------------------------------------------
@@ -98,7 +117,8 @@ def create_order(data: OrderCreate, request: Request, db: Session = Depends(get_
        still in the future, orders stack freely on the tab.
     3. The catalog reserves the stock for every line, all or nothing (400 when
        a product is unavailable or short), and returns the price snapshot.
-    4. The order is written here; if that fails the reserved stock is released.
+    4. The order is written here. The cancellation of the reservation is queued
+       before step 3 and removed with the order, so no failure keeps the stock.
     """
     if not data.items:
         raise HTTPException(status_code=400, detail="Order must contain items")
@@ -117,12 +137,14 @@ def create_order(data: OrderCreate, request: Request, db: Session = Depends(get_
         if has_unpaid:
             raise HTTPException(status_code=403, detail=OVERDUE_DETAIL)
 
-    reserved = clients["catalog"].post(
-        "/internal/stock/reserve",
-        json={"items": [item.model_dump() for item in data.items]},
-    )
-    lines = reserved["items"]
+    items = [item.model_dump() for item in data.items]
+    undo_id, reservation_id = _queue_reservation_cancel(db, items)
+    undo = db.query(Outbox).filter(Outbox.id == undo_id, Outbox.sent_at.is_(None))
     try:
+        reserved = clients["catalog"].post(
+            "/internal/stock/reserve", json={"items": items, "reservation_id": reservation_id}
+        )
+        lines = reserved["items"]
         order = Order(
             status="pending",
             notes=data.notes,
@@ -145,14 +167,13 @@ def create_order(data: OrderCreate, request: Request, db: Session = Depends(get_
         order.subtotal = money(subtotal)
         order.total = money(subtotal)
         db.add(order)
+        if undo.delete(synchronize_session=False) != 1:
+            raise HTTPException(status_code=503, detail="The checkout took too long. Please try again.")
         db.commit()
     except Exception:
         db.rollback()
-        _queue_stock_release(
-            db,
-            [{"product_id": line["product_id"], "quantity": line["quantity"]} for line in lines],
-            "order write failed",
-        )
+        # Give the stock back now instead of at the deadline.
+        undo.update({"created_at": utcnow()}, synchronize_session=False)
         db.commit()
         raise
     db.refresh(order)
