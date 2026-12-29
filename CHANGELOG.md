@@ -4,6 +4,16 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/); the newest `## [x.y.z]` heading is
 what `release.yml` tags and publishes.
 
+## [1.1.12] - 2026-12-29
+
+### Fixed
+
+- Sync [kiosk-app v1.6.8](https://github.com/636B65/kiosk-app/releases/tag/v1.6.8).
+  Username suggestions no longer cover the payment lookup button or reappear
+  after the customer submits a search.
+- Update FastAPI to 0.168.4 in the services and fuzz tests and refresh the
+  fuzz builder image.
+
 ## [1.1.11] - 2026-12-23
 
 ### Fixed

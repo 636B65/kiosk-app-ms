@@ -1,7 +1,7 @@
 # Runtime dependencies shared by every service. Edit this file, then regenerate
 # the hash-locked requirements.txt (see README > Development):
 #   pip-compile --generate-hashes --allow-unsafe requirements.in
-fastapi==0.168.3
+fastapi==0.168.4
 uvicorn[standard]==0.58.0
 sqlalchemy==2.1.10
 pydantic==2.14.4
