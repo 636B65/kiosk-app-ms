@@ -4,6 +4,13 @@ All notable changes to this project are documented here. Versions follow
 [Semantic Versioning](https://semver.org/); the newest `## [x.y.z]` heading is
 what `release.yml` tags and publishes.
 
+## [1.1.13] - 2026-12-31
+
+### Changed
+
+- Update FastAPI from 0.168.4 to 0.168.5 in services and fuzz tests, and psycopg from 3.3.10 to 3.3.11.
+- Refresh the Python base image and ClusterFuzzLite builder image.
+
 ## [1.1.12] - 2026-12-29
 
 ### Fixed
